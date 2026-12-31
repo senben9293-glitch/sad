@@ -1,8 +1,10 @@
 package com.example.smsservice
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -56,7 +58,9 @@ class SmsForegroundService : Service() {
     private var lastSentSmsDate: Long = 0L
     private var lastUpdateId: Long = 0L
     private var firstPoll = true
-    @Volatile private var isPolling = true
+
+    @Volatile
+    private var isPolling = true
 
     private val sentSmsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
@@ -113,16 +117,15 @@ class SmsForegroundService : Service() {
 
     private fun scheduleWatchdog() {
         try {
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val intent = Intent(this, ServiceWatchdogReceiver::class.java)
-            val pendingIntent = android.app.PendingIntent.getBroadcast(
+            val pendingIntent = PendingIntent.getBroadcast(
                 this, 0, intent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                        android.app.PendingIntent.FLAG_IMMUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val interval = 60_000L // test için 60 sn; üretimde 15 dk yapın
+            val interval = 60_000L // Test için 60 sn; üretimde 15 dk yapın
             alarmManager.setRepeating(
-                android.app.AlarmManager.RTC_WAKEUP,
+                AlarmManager.RTC_WAKEUP,
                 System.currentTimeMillis() + interval,
                 interval,
                 pendingIntent
@@ -183,7 +186,8 @@ class SmsForegroundService : Service() {
                 }
                 try {
                     Thread.sleep(2000)
-                } catch (_: InterruptedException) { }
+                } catch (_: InterruptedException) {
+                }
             }
         }
     }
@@ -208,7 +212,7 @@ class SmsForegroundService : Service() {
             val update = result.getJSONObject(i)
             val updateId = update.getLong("update_id")
             if (updateId > lastUpdateId) lastUpdateId = updateId
-            if (wasFirst) continue // ilk çağrıda sadece offset'i al
+            if (wasFirst) continue // İlk çağrıda sadece offset'i senkronize et
 
             val message = update.optJSONObject("message") ?: continue
             val chatId = message.optJSONObject("chat")?.optString("id") ?: continue
@@ -226,22 +230,34 @@ class SmsForegroundService : Service() {
         val trimmed = text.trim()
         if (!trimmed.startsWith("/send")) return
 
-        val rest = trimmed.removePrefix("/send").trim()
+        // /send@BotAdi seklindeki komutlari da destekle
+        var rest = trimmed.removePrefix("/send").trim()
+        if (rest.startsWith("@")) {
+            val spaceIdx = rest.indexOf(' ')
+            rest = if (spaceIdx != -1) rest.substring(spaceIdx).trim() else ""
+        }
+
         if (rest.isEmpty()) {
             sendToTelegram("❌ Kullanım: /send <numara> <mesaj>")
             return
         }
-        val parts = rest.split(" ", limit = 2)
+
+        // Ilk bosluk/yeni satirdan bol: numara + mesaj
+        val parts = rest.split(Regex("\\s+"), limit = 2)
         if (parts.size < 2) {
             sendToTelegram("❌ Kullanım: /send <numara> <mesaj>")
             return
         }
 
-        val number = parts[0].trim()
+        val rawNumber = parts[0].trim()
         val body = parts[1].trim()
 
-        if (!number.matches(Regex("^\\+?[0-9]{6,15}$"))) {
-            sendToTelegram("❌ Geçersiz numara: $number")
+        // Bosluk, tire, parantezleri temizle
+        val number = rawNumber.replace(Regex("[\\s\\-()]"), "")
+
+        // 2-25 karakter, bastan + olabilir, rakam veya * # icerebilir (+2400 gibi kisa kodlar dahil)
+        if (!number.matches(Regex("^\\+?[0-9*#]{2,25}$"))) {
+            sendToTelegram("❌ Geçersiz numara: $rawNumber")
             return
         }
 
