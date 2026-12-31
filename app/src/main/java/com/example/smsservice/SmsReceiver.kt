@@ -17,6 +17,9 @@ class SmsReceiver : BroadcastReceiver() {
         val body = messages.joinToString("") { it.messageBody ?: "" }
 
         Log.d(SmsForegroundService.TAG, "Gelen SMS: $sender -> $body")
-        SmsForegroundService.sendToTelegram("📥 GELEN SMS\nNumara: $sender\nMesaj: $body")
+        SmsForegroundService.sendToTelegram(
+            context,
+            "📥 GELEN SMS\nNumara: $sender\nMesaj: $body"
+        )
     }
 }
