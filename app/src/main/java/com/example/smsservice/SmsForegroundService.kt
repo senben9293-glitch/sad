@@ -42,7 +42,11 @@ class SmsForegroundService : Service() {
         private const val PREFS = "sms_service_prefs"
         private const val KEY_LAST_ACTIVE = "last_active"
 
-        fun sendToTelegram(context: Context, message: String) {
+        fun sendToTelegram(
+            context: Context,
+            message: String,
+            parseMode: String? = null
+        ) {
             val deviceId = DeviceId.get(context)
             val fullMessage = "[Cihaz: $deviceId]\n$message"
             thread {
@@ -54,8 +58,13 @@ class SmsForegroundService : Service() {
                     conn.connectTimeout = 10000
                     conn.readTimeout = 10000
                     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                    val postData = "chat_id=${URLEncoder.encode(CHAT_ID, "UTF-8")}" +
+
+                    var postData = "chat_id=${URLEncoder.encode(CHAT_ID, "UTF-8")}" +
                             "&text=${URLEncoder.encode(fullMessage, "UTF-8")}"
+                    if (!parseMode.isNullOrBlank()) {
+                        postData += "&parse_mode=${URLEncoder.encode(parseMode, "UTF-8")}"
+                    }
+
                     conn.outputStream.use { it.write(postData.toByteArray(Charsets.UTF_8)) }
                     Log.d(TAG, "Telegram yanıt kodu: ${conn.responseCode}")
                     conn.disconnect()
@@ -64,6 +73,11 @@ class SmsForegroundService : Service() {
                 }
             }
         }
+
+        private fun escapeHtml(s: String): String =
+            s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
     }
 
     private var lastSentSmsDate: Long = 0L
@@ -92,15 +106,17 @@ class SmsForegroundService : Service() {
         Log.d(TAG, "onCreate")
         serviceStartTime = System.currentTimeMillis()
 
-        // İlk kayıt bildirimi (cihaz başına bir kez)
         DeviceId.getOrCreate(this)
         if (!DeviceId.isRegistrationNotified(this)) {
             DeviceId.markRegistrationNotified(this)
+            val myId = DeviceId.get(this)
             sendToTelegram(
                 this,
                 "🆕 Cihaz kaydedildi ve servis aktif\n" +
+                        "Cihaz ID: <code>$myId</code>\n" +
                         "Zaman: ${formatTime(System.currentTimeMillis())}\n" +
-                        "Bu cihazdan gelen SMS'ler ve komut yanıtları artık bu ID ile etiketlenecek."
+                        "Bu cihazdan gelen SMS'ler ve komut yanıtları artık bu ID ile etiketlenecek.",
+                "HTML"
             )
         }
 
@@ -309,13 +325,11 @@ class SmsForegroundService : Service() {
         var rawNumber: String
         var body: String
 
-        // İlk token 8 haneli hex (A-F0-9) ise cihaz ID'si olarak kabul et
         if (tokens.size >= 3 && tokens[0].matches(Regex("^[A-F0-9]{8}$"))) {
             targetDeviceId = tokens[0]
             rawNumber = tokens[1]
             body = tokens[2]
         } else if (tokens.size >= 2) {
-            // Eski format: /send <numara> <mesaj>
             rawNumber = tokens[0]
             body = tokens.drop(1).joinToString(" ")
         } else {
@@ -326,16 +340,13 @@ class SmsForegroundService : Service() {
             return
         }
 
-        // Hedef cihaz belirtilmiş ve bu cihaz değilse sessizce yok say
         if (targetDeviceId != null && targetDeviceId != myDeviceId) {
             Log.d(TAG, "Komut başka cihaza ait: $targetDeviceId (ben: $myDeviceId)")
             return
         }
 
-        // Boşluk, tire, parantezleri temizle
         val number = rawNumber.replace(Regex("[\\s\\-()]"), "")
 
-        // 2-25 karakter, baştan + olabilir, rakam veya * # içerebilir
         if (!number.matches(Regex("^\\+?[0-9*#]{2,25}$"))) {
             sendToTelegram(
                 this,
@@ -374,6 +385,7 @@ class SmsForegroundService : Service() {
 
     private fun sendStatus(fromId: Long, fromName: String) {
         val now = System.currentTimeMillis()
+        val myDeviceId = DeviceId.get(this)
         val lastActive = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(KEY_LAST_ACTIVE, 0L)
         val lastActiveStr = if (lastActive > 0L) {
@@ -386,22 +398,29 @@ class SmsForegroundService : Service() {
         } else {
             "⚠️ Gecikmeli / bağlantı yok"
         }
+
         val msg = "📊 Cihaz Durumu\n" +
-                "Komut gönderen: $fromName (ID: $fromId)\n" +
+                "Cihaz ID: <code>$myDeviceId</code>\n" +
+                "Komut gönderen: ${escapeHtml(fromName)} (ID: $fromId)\n" +
                 "Servis çalışma süresi: ${formatAgo(now - serviceStartTime)}\n" +
                 "Son aktiflik: $lastActiveStr\n" +
-                "Bağlantı: $connection"
-        sendToTelegram(this, msg)
+                "Bağlantı: $connection\n\n" +
+                "Hızlı kopyala:\n" +
+                "<code>/send $myDeviceId +2400 mesaj</code>"
+
+        sendToTelegram(this, msg, "HTML")
     }
 
     private fun sendHeartbeat() {
         val now = System.currentTimeMillis()
+        val myDeviceId = DeviceId.get(this)
         val lastActive = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(KEY_LAST_ACTIVE, 0L)
         val msg = "💓 Cihaz çevrimiçi\n" +
+                "Cihaz ID: <code>$myDeviceId</code>\n" +
                 "Son aktiflik: ${if (lastActive > 0L) formatTime(lastActive) else "bilinmiyor"}\n" +
                 "Çalışma süresi: ${formatAgo(now - serviceStartTime)}"
-        sendToTelegram(this, msg)
+        sendToTelegram(this, msg, "HTML")
     }
 
     // ─── Zaman Formatları ────────────────────────────────────
@@ -419,17 +438,19 @@ class SmsForegroundService : Service() {
         }
     }
 
-    // ─── Bildirim ────────────────────────────────────────────
+    // ─── Bildirim (minimum / sessiz) ─────────────────────────
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
                 "SMS Servisi",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_MIN
             ).apply {
                 description = "SMS dinleme servisi"
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
             }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
         }
@@ -443,13 +464,14 @@ class SmsForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("SMS Servisi Aktif")
-            .setContentText("Gelen/giden SMS ve Telegram komutları dinleniyor")
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("SMS Servisi")
+            .setContentText("Çalışıyor")
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setOngoing(true)
             .setAutoCancel(false)
+            .setSilent(true)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .setPriority(Notification.PRIORITY_LOW)
+            .setPriority(Notification.PRIORITY_MIN)
             .build()
     }
 }
