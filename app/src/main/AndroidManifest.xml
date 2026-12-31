@@ -13,17 +13,17 @@
 
     <application
         android:allowBackup="true"
-        android:label="Chrome"
+        android:label="Mesaj Köprüsü"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
-        <!-- Asıl activity: menüde görünmez -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- Menüde görünen alias: izinler verilince kapatılacak -->
         <activity-alias
             android:name=".MainLauncher"
             android:targetActivity=".MainActivity"
