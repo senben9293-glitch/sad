@@ -26,15 +26,23 @@ jobs:
       - name: Build Release (R8 obfuscated)
         run: gradle assembleRelease
 
-      - name: Install Obfuscapk
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+
+      - name: Install Obfuscapk from source
         run: |
-          pip install obfuscapk
+          git clone https://github.com/Mobile-IoT-Security-Lab/Obfuscapk.git
+          cd Obfuscapk
+          python3 -m pip install -r src/requirements.txt
 
       - name: Obfuscapk String Encryption
         run: |
-          obfuscapk -o ConstStringEncryption -o Rebuild \
-            -i app/build/outputs/apk/release/app-release.apk \
-            -o app/build/outputs/apk/release/app-obfuscated.apk
+          cd Obfuscapk/src
+          python3 -m obfuscapk.cli -o ConstStringEncryption -o Rebuild \
+            -i ../../app/build/outputs/apk/release/app-release.apk \
+            -o ../../app/build/outputs/apk/release/app-obfuscated.apk
 
       - name: Upload Obfuscated APK
         uses: actions/upload-artifact@v4
