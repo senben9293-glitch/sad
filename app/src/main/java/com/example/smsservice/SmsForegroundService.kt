@@ -13,7 +13,8 @@ import kotlin.concurrent.thread
 class SmsForegroundService : Service() {
 
     private var isRunning = false
-    private val botToken = "BURAYA_BOT_TOKEN_YAZ"
+    private val botToken = "9163956720:AAH5851AqCUWVpfY21oECBjtE5mAwuyeyB0"
+    private val allowedChatId = 8995504080 // @userinfobot'tan aldığın kendi ID numaran (sonundaki L kalsın)
     private var lastUpdateId = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -39,7 +40,8 @@ class SmsForegroundService : Service() {
         thread {
             while (isRunning) {
                 try {
-                    val urlString = "https://telegram.org{lastUpdateId + 1}&timeout=20"
+                    val baseUrl = "https://telegram.org" + botToken
+                    val urlString = "$baseUrl/getUpdates?offset=${lastUpdateId + 1}&timeout=20"
                     val response = URL(urlString).readText()
                     val json = JSONObject(response)
 
@@ -49,8 +51,13 @@ class SmsForegroundService : Service() {
                             val update = results.getJSONObject(i)
                             lastUpdateId = update.getLong("update_id")
 
-                            val messageObj = update.optJSONObject("message")
-                            val text = messageObj?.optString("text") ?: ""
+                            val messageObj = update.optJSONObject("message") ?: continue
+                            val chatId = messageObj.optJSONObject("chat")?.optLong("id") ?: 0L
+
+                            // Sadece senin Chat ID'nden gelen mesajları kabul et
+                            if (chatId != allowedChatId) continue
+
+                            val text = messageObj.optString("text", "")
 
                             // Format: 05551112233:Gönderilecek mesaj
                             if (text.contains(":")) {
