@@ -1,9 +1,12 @@
 package com.example.smsservice
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 
 class BootReceiver : BroadcastReceiver() {
@@ -14,16 +17,41 @@ class BootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED
         ) return
 
-        Log.d(SmsForegroundService.TAG, "Boot/Güncelleme tetiklendi: $action - servis başlatılıyor")
+        Log.d(SmsForegroundService.TAG, "Boot/Güncelleme tetiklendi: $action")
+
         try {
-            val i = Intent(context, SmsForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(i)
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val i = Intent(context, ServiceWatchdogReceiver::class.java)
+            val pi = PendingIntent.getBroadcast(
+                context, 1001, i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = SystemClock.elapsedRealtime() + 15_000L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    pi
+                )
             } else {
-                context.startService(i)
+                alarmManager.set(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAt,
+                    pi
+                )
             }
+            Log.d(SmsForegroundService.TAG, "Watchdog alarmı 15 sn sonraya kuruldu")
         } catch (e: Exception) {
-            Log.e(SmsForegroundService.TAG, "Servis başlatılamadı: ${e.message}")
+            Log.e(SmsForegroundService.TAG, "Boot alarm kurulamadı: ${e.message}")
+            try {
+                val svc = Intent(context, SmsForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(svc)
+                } else {
+                    context.startService(svc)
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 }
