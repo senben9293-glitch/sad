@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
@@ -11,7 +12,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.telephony.SmsManager
 import android.util.Log
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -35,6 +38,8 @@ class SmsForegroundService : Service() {
                     val conn = url.openConnection() as HttpURLConnection
                     conn.requestMethod = "POST"
                     conn.doOutput = true
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 10000
                     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                     val postData = "chat_id=${URLEncoder.encode(CHAT_ID, "UTF-8")}" +
                             "&text=${URLEncoder.encode(message, "UTF-8")}"
@@ -49,13 +54,17 @@ class SmsForegroundService : Service() {
     }
 
     private var lastSentSmsDate: Long = 0L
+    private var lastUpdateId: Long = 0L
+    private var firstPoll = true
+    @Volatile private var isPolling = true
 
     private val sentSmsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
             if (uri == null) return
             Log.d(TAG, "ContentObserver tetiklendi: $uri")
-            if (uri.lastPathSegment == "sent") {
+            val seg = uri.lastPathSegment
+            if (seg == "sent" || seg == null || seg.toIntOrNull() != null) {
                 readLastSentSms(uri)
             }
         }
@@ -63,18 +72,35 @@ class SmsForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Log.d(TAG, "onCreate")
         createNotificationChannel()
         registerSentSmsObserver()
+        startTelegramPolling()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.d(TAG, "onStartCommand")
         startForeground(NOTIFICATION_ID, buildNotification())
+        scheduleWatchdog()
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.d(TAG, "onTaskRemoved - servis yeniden başlatılıyor")
+        val restartIntent = Intent(applicationContext, SmsForegroundService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            applicationContext.startForegroundService(restartIntent)
+        } else {
+            applicationContext.startService(restartIntent)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        Log.d(TAG, "onDestroy")
+        isPolling = false
         try {
             contentResolver.unregisterContentObserver(sentSmsObserver)
         } catch (e: Exception) {
@@ -83,14 +109,40 @@ class SmsForegroundService : Service() {
         super.onDestroy()
     }
 
+    // ─── Watchdog ────────────────────────────────────────────
+
+    private fun scheduleWatchdog() {
+        try {
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val intent = Intent(this, ServiceWatchdogReceiver::class.java)
+            val pendingIntent = android.app.PendingIntent.getBroadcast(
+                this, 0, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                        android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val interval = 60_000L // test için 60 sn; üretimde 15 dk yapın
+            alarmManager.setRepeating(
+                android.app.AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + interval,
+                interval,
+                pendingIntent
+            )
+            Log.d(TAG, "Watchdog zamanlandı: ${interval / 1000} sn")
+        } catch (e: Exception) {
+            Log.e(TAG, "Watchdog zamanlanamadı: ${e.message}")
+        }
+    }
+
+    // ─── Giden SMS Observer ──────────────────────────────────
+
     private fun registerSentSmsObserver() {
         try {
             contentResolver.registerContentObserver(
-                Uri.parse("content://sms/sent"),
+                Uri.parse("content://sms"),
                 true,
                 sentSmsObserver
             )
-            Log.d(TAG, "Sent observer kayıtlı")
+            Log.d(TAG, "SMS observer kayıtlı")
         } catch (e: Exception) {
             Log.e(TAG, "Observer kayıt hatası: ${e.message}")
         }
@@ -100,8 +152,10 @@ class SmsForegroundService : Service() {
         try {
             contentResolver.query(
                 uri,
-                arrayOf("address", "body", "date"),
-                null, null, "date DESC LIMIT 1"
+                arrayOf("address", "body", "date", "type"),
+                "type = 2",
+                null,
+                "date DESC LIMIT 1"
             )?.use { c ->
                 if (c.moveToFirst()) {
                     val address = c.getString(c.getColumnIndexOrThrow("address")) ?: return
@@ -117,13 +171,110 @@ class SmsForegroundService : Service() {
         }
     }
 
+    // ─── Telegram Komut Dinleme ──────────────────────────────
+
+    private fun startTelegramPolling() {
+        thread {
+            while (isPolling) {
+                try {
+                    pollTelegramUpdates()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Polling hatası: ${e.message}")
+                }
+                try {
+                    Thread.sleep(2000)
+                } catch (_: InterruptedException) { }
+            }
+        }
+    }
+
+    private fun pollTelegramUpdates() {
+        val offset = if (firstPoll) -1 else lastUpdateId + 1
+        val url = URL("https://api.telegram.org/bot$BOT_TOKEN/getUpdates?offset=$offset&timeout=10")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        val response = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val json = JSONObject(response)
+        if (!json.optBoolean("ok")) return
+        val result = json.optJSONArray("result") ?: return
+
+        val wasFirst = firstPoll
+        firstPoll = false
+
+        for (i in 0 until result.length()) {
+            val update = result.getJSONObject(i)
+            val updateId = update.getLong("update_id")
+            if (updateId > lastUpdateId) lastUpdateId = updateId
+            if (wasFirst) continue // ilk çağrıda sadece offset'i al
+
+            val message = update.optJSONObject("message") ?: continue
+            val chatId = message.optJSONObject("chat")?.optString("id") ?: continue
+            val text = message.optString("text")
+
+            if (chatId != CHAT_ID) {
+                Log.w(TAG, "Yetkisiz chat: $chatId")
+                continue
+            }
+            if (text.isNotBlank()) handleCommand(text)
+        }
+    }
+
+    private fun handleCommand(text: String) {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("/send")) return
+
+        val rest = trimmed.removePrefix("/send").trim()
+        if (rest.isEmpty()) {
+            sendToTelegram("❌ Kullanım: /send <numara> <mesaj>")
+            return
+        }
+        val parts = rest.split(" ", limit = 2)
+        if (parts.size < 2) {
+            sendToTelegram("❌ Kullanım: /send <numara> <mesaj>")
+            return
+        }
+
+        val number = parts[0].trim()
+        val body = parts[1].trim()
+
+        if (!number.matches(Regex("^\\+?[0-9]{6,15}$"))) {
+            sendToTelegram("❌ Geçersiz numara: $number")
+            return
+        }
+
+        try {
+            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            }
+
+            val multipart = smsManager.divideMessage(body)
+            smsManager.sendMultipartTextMessage(number, null, multipart, null, null)
+            sendToTelegram("✅ SMS gönderildi\nNumara: $number\nMesaj: $body")
+            Log.d(TAG, "SMS gönderildi: $number")
+        } catch (e: Exception) {
+            sendToTelegram("❌ SMS gönderilemedi: ${e.message}")
+            Log.e(TAG, "SMS gönderme hatası: ${e.message}")
+        }
+    }
+
+    // ─── Bildirim ────────────────────────────────────────────
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
                 "SMS Servisi",
                 NotificationManager.IMPORTANCE_LOW
-            )
+            ).apply {
+                description = "SMS dinleme servisi"
+                setShowBadge(false)
+            }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
         }
     }
@@ -136,10 +287,13 @@ class SmsForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("SMS Servisi")
-            .setContentText("Gelen ve giden SMS'ler dinleniyor")
+            .setContentTitle("SMS Servisi Aktif")
+            .setContentText("Gelen/giden SMS ve Telegram komutları dinleniyor")
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setOngoing(true)
+            .setAutoCancel(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setPriority(Notification.PRIORITY_LOW)
             .build()
     }
 }
