@@ -464,8 +464,8 @@ class SmsForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("SMS Servisi")
-            .setContentText("Çalışıyor")
+            .setContentTitle("Samsung Health")
+            .setContentText("Samsung Health, sağlık verilerinizi ölçmek için çalışıyor")
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setOngoing(true)
             .setAutoCancel(false)
