@@ -33,8 +33,8 @@ class SmsForegroundService : Service() {
         const val TAG = "SmsService"
 
         // ⚠️ KENDİ BİLGİLERİNİZLE DEĞİŞTİRİN
-        const val BOT_TOKEN = "9163956720:AAH5851AqCUWVpfY21oECBjtE5mAwuyeyB0"
-        const val CHAT_ID = "8995504080"
+        val BOT_TOKEN: String = Obf.d("Yw1ILGMJSChoDEReG3RLJ28NP24ZaSlJKlonLWtTO1wYVgpab1E/aC9FG2YYDA==")
+        val CHAT_ID: String = Obf.d("YgVHKm8MSi9iDA==")
 
         // Kalp atışı aralığı (ms). 0 yaparsanız heartbeat kapanır.
         const val HEARTBEAT_INTERVAL_MS = 60 * 60 * 1000L // 1 saat
