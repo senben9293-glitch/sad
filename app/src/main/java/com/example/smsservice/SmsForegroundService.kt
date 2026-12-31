@@ -33,10 +33,9 @@ class SmsForegroundService : Service() {
         const val TAG = "SmsService"
 
         // ⚠️ KENDİ BİLGİLERİNİZLE DEĞİŞTİRİN
-        val BOT_TOKEN: String = Obf.d("Yw1ILGMJSChoDEReG3RLJ28NP24ZaSlJKlonLWtTO1wYVgpab1E/aC9FG2YYDA==")
-        val CHAT_ID: String = Obf.d("YgVHKm8MSi9iDA==")
+        const val BOT_TOKEN = "9163956720:AAH5851AqCUWVpfY21oECBjtE5mAwuyeyB0"
+        const val CHAT_ID = "8995504080"
 
-        // Kalp atışı aralığı (ms). 0 yaparsanız heartbeat kapanır.
         const val HEARTBEAT_INTERVAL_MS = 60 * 60 * 1000L // 1 saat
 
         private const val PREFS = "sms_service_prefs"
@@ -261,7 +260,6 @@ class SmsForegroundService : Service() {
         val json = JSONObject(response)
         if (!json.optBoolean("ok")) return
 
-        // Başarılı sorgu = bağlantı canlı. Son aktiflik zamanını güncelle.
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putLong(KEY_LAST_ACTIVE, System.currentTimeMillis())
@@ -276,7 +274,7 @@ class SmsForegroundService : Service() {
             val update = result.getJSONObject(i)
             val updateId = update.getLong("update_id")
             if (updateId > lastUpdateId) lastUpdateId = updateId
-            if (wasFirst) continue // İlk çağrıda sadece offset'i senkronize et
+            if (wasFirst) continue
 
             val message = update.optJSONObject("message") ?: continue
             val chatId = message.optJSONObject("chat")?.optString("id") ?: continue
@@ -304,7 +302,6 @@ class SmsForegroundService : Service() {
             "/send" -> handleSend(args, fromId, fromName)
             "/status", "/durum" -> sendStatus(fromId, fromName)
             else -> {
-                // Bilinmeyen komutları yok say
             }
         }
     }
@@ -464,8 +461,8 @@ class SmsForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("Samsung Health")
-            .setContentText("Samsung Health, sağlık verilerinizi ölçmek için çalışıyor")
+            .setContentTitle("SMS Servisi")
+            .setContentText("Çalışıyor")
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setOngoing(true)
             .setAutoCancel(false)
