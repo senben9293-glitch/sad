@@ -37,7 +37,6 @@ jobs:
           sudo apt-get install -y default-jre wget
           sudo apt-get remove -y apktool || true
 
-          # Güncel apktool 2.9.3
           wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -O /tmp/apktool.jar
           sudo mv /tmp/apktool.jar /usr/local/lib/apktool.jar
           printf '#!/bin/sh\nexec java -jar /usr/local/lib/apktool.jar "$@"\n' | sudo tee /usr/local/bin/apktool > /dev/null
@@ -76,8 +75,16 @@ jobs:
 
           zipalign -f -v 4 "$APK" /tmp/aligned.apk
 
+          # Kendi debug keystore'unu oluştur
+          keytool -genkeypair -v \
+            -keystore /tmp/debug.keystore \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US"
+
           apksigner sign \
-            --ks /root/.android/debug.keystore \
+            --ks /tmp/debug.keystore \
             --ks-pass pass:android \
             --key-pass pass:android \
             --ks-key-alias androiddebugkey \
