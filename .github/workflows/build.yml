@@ -34,13 +34,23 @@ jobs:
       - name: Install Obfuscapk external tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool default-jre
+          sudo apt-get install -y default-jre wget
+          sudo apt-get remove -y apktool || true
+
+          # Güncel apktool 2.9.3
+          wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -O /tmp/apktool.jar
+          sudo mv /tmp/apktool.jar /usr/local/lib/apktool.jar
+          printf '#!/bin/sh\nexec java -jar /usr/local/lib/apktool.jar "$@"\n' | sudo tee /usr/local/bin/apktool > /dev/null
+          sudo chmod +x /usr/local/bin/apktool
+          sudo ln -sf /usr/local/bin/apktool /usr/bin/apktool
+
+          apktool --version
+
           BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* 2>/dev/null | sort -V | tail -1)
           if [ -n "$BUILD_TOOLS" ]; then
             sudo ln -sf "$BUILD_TOOLS/zipalign" /usr/local/bin/zipalign
             sudo ln -sf "$BUILD_TOOLS/apksigner" /usr/local/bin/apksigner
           fi
-          apktool --version
           zipalign -h 2>&1 | head -1
           apksigner --version
 
