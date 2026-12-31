@@ -33,11 +33,8 @@ jobs:
 
       - name: Install Obfuscapk external tools
         run: |
-          # apktool
           sudo apt-get update
           sudo apt-get install -y apktool default-jre
-          # apksigner ve zipalign (Android SDK Build Tools)
-          # Ubuntu runner'da Android SDK genellikle /usr/local/lib/android/sdk altındadır
           BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* 2>/dev/null | sort -V | tail -1)
           if [ -n "$BUILD_TOOLS" ]; then
             sudo ln -sf "$BUILD_TOOLS/zipalign" /usr/local/bin/zipalign
@@ -56,9 +53,11 @@ jobs:
       - name: Obfuscapk String Encryption
         run: |
           cd Obfuscapk/src
-          python3 -m obfuscapk.cli -o ConstStringEncryption -o Rebuild \
-            -i ../../app/build/outputs/apk/release/app-release.apk \
-            -o ../../app/build/outputs/apk/release/app-obfuscated.apk
+          python3 -m obfuscapk.cli \
+            -o ConstStringEncryption \
+            -o Rebuild \
+            -d ../../app/build/outputs/apk/release/app-obfuscated.apk \
+            ../../app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Obfuscated APK
         uses: actions/upload-artifact@v4
