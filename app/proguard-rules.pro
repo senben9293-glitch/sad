@@ -1,3 +1,4 @@
+-keep class com.example.smsservice.Obf { *; }
 # ── Manifest'te isimle geçen sınıflar (korunmalı) ──
 -keep class com.example.smsservice.MainActivity { *; }
 -keep class com.example.smsservice.SmsForegroundService { *; }
