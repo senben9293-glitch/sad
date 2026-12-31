@@ -1,18 +1,14 @@
-# ═══════════════════════════════════════════════════════════════
-#  SMS Service — ProGuard / R8 kuralları (obfuscation + güvenlik)
-# ═══════════════════════════════════════════════════════════════
-
-# ── Manifest'te isimle referans edilen sınıflar (isimleri korunmalı) ──
+# ── Manifest'te isimle geçen sınıflar korunmalı ──
 -keep class com.example.smsservice.MainActivity { *; }
 -keep class com.example.smsservice.SmsForegroundService { *; }
 -keep class com.example.smsservice.SmsReceiver { *; }
 -keep class com.example.smsservice.BootReceiver { *; }
 -keep class com.example.smsservice.ServiceWatchdogReceiver { *; }
 
-# ── Companion objelerini güvenceye al ──
+# ── Companion nesnesi güvenceye alınır ──
 -keep class com.example.smsservice.SmsForegroundService$Companion { *; }
 
-# ── Genel Android bileşenleri ──
+# ── Android bileşenleri ──
 -keep public class * extends android.app.Activity
 -keep public class * extends android.app.Service
 -keep public class * extends android.content.BroadcastReceiver
@@ -22,10 +18,7 @@
 -keep class kotlin.Metadata { *; }
 -keepclassmembers class **$WhenMappings { <fields>; }
 
-# ── JSON ──
--keep class org.json.** { *; }
-
-# ── Debug bilgisi (crash raporları okunabilsin) ──
+# ── Satır numaraları crash raporlarında okunabilsin ──
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
@@ -35,7 +28,7 @@
 -overloadaggressively
 -useuniqueclassmembernames
 
-# ── Release'te Log.v/d/i çağrılarını tamamen kaldır ──
+# ── Release'te verbose/debug/info loglarını kaldır ──
 -assumenosideeffects class android.util.Log {
     public static *** v(...);
     public static *** d(...);
