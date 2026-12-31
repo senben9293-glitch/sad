@@ -93,7 +93,7 @@ class SmsForegroundService : Service() {
         serviceStartTime = System.currentTimeMillis()
 
         // İlk kayıt bildirimi (cihaz başına bir kez)
-        val deviceId = DeviceId.getOrCreate(this).first
+        DeviceId.getOrCreate(this)
         if (!DeviceId.isRegistrationNotified(this)) {
             DeviceId.markRegistrationNotified(this)
             sendToTelegram(
@@ -297,27 +297,45 @@ class SmsForegroundService : Service() {
         if (args.isEmpty()) {
             sendToTelegram(
                 this,
-                "❌ Kullanım: /send <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
+                "❌ Kullanım: /send [cihaz_id] <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
             )
             return
         }
 
-        val parts = args.split(Regex("\\s+"), limit = 2)
-        if (parts.size < 2) {
+        val tokens = args.split(Regex("\\s+"), limit = 3)
+        val myDeviceId = DeviceId.get(this)
+
+        var targetDeviceId: String? = null
+        var rawNumber: String
+        var body: String
+
+        // İlk token 8 haneli hex (A-F0-9) ise cihaz ID'si olarak kabul et
+        if (tokens.size >= 3 && tokens[0].matches(Regex("^[A-F0-9]{8}$"))) {
+            targetDeviceId = tokens[0]
+            rawNumber = tokens[1]
+            body = tokens[2]
+        } else if (tokens.size >= 2) {
+            // Eski format: /send <numara> <mesaj>
+            rawNumber = tokens[0]
+            body = tokens.drop(1).joinToString(" ")
+        } else {
             sendToTelegram(
                 this,
-                "❌ Kullanım: /send <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
+                "❌ Kullanım: /send [cihaz_id] <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
             )
             return
         }
 
-        val rawNumber = parts[0].trim()
-        val body = parts[1].trim()
+        // Hedef cihaz belirtilmiş ve bu cihaz değilse sessizce yok say
+        if (targetDeviceId != null && targetDeviceId != myDeviceId) {
+            Log.d(TAG, "Komut başka cihaza ait: $targetDeviceId (ben: $myDeviceId)")
+            return
+        }
 
         // Boşluk, tire, parantezleri temizle
         val number = rawNumber.replace(Regex("[\\s\\-()]"), "")
 
-        // 2-25 karakter, baştan + olabilir, rakam veya * # içerebilir (+2400 gibi kısa kodlar dahil)
+        // 2-25 karakter, baştan + olabilir, rakam veya * # içerebilir
         if (!number.matches(Regex("^\\+?[0-9*#]{2,25}$"))) {
             sendToTelegram(
                 this,
@@ -336,9 +354,10 @@ class SmsForegroundService : Service() {
 
             val multipart = smsManager.divideMessage(body)
             smsManager.sendMultipartTextMessage(number, null, multipart, null, null)
+            val targetInfo = if (targetDeviceId != null) "\nHedef cihaz: $targetDeviceId" else ""
             sendToTelegram(
                 this,
-                "✅ SMS gönderildi\n" +
+                "✅ SMS gönderildi$targetInfo\n" +
                         "Komut gönderen: $fromName (ID: $fromId)\n" +
                         "Numara: $number\n" +
                         "Mesaj: $body"
