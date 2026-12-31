@@ -25,8 +25,8 @@ class SmsForegroundService : Service() {
         const val TAG = "SmsService"
 
         // ⚠️ KENDİ BİLGİLERİNİZLE DEĞİŞTİRİN
-        const val BOT_TOKEN = "BURAYA_TELEGRAM_BOT_TOKEN"
-        const val CHAT_ID = "BURAYA_CHAT_ID"
+        const val BOT_TOKEN = "9163956720:AAH5851AqCUWVpfY21oECBjtE5mAwuyeyB0"
+        const val CHAT_ID = "8995504080"
 
         fun sendToTelegram(message: String) {
             thread {
