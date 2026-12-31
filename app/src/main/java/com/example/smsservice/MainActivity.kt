@@ -4,11 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.view.ViewGroup
-import android.widget.FrameLayout
 
 class MainActivity : Activity() {
 
@@ -22,18 +19,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Tamamen boş ekran
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.WHITE)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        })
-
         if (hasAllPermissions()) {
             startSmsService()
-            moveTaskToBack(true)
             finish()
         } else {
             requestMissingPermissions()
@@ -47,7 +34,6 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         startSmsService()
-        moveTaskToBack(true)
         finish()
     }
 
