@@ -1,58 +1,79 @@
 package com.example.smsservice
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.widget.Button
-import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import android.widget.LinearLayout
+import android.widget.TextView
 
-class MainActivity : ComponentActivity() {
+class MainActivity : Activity() {
 
-    private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        if (permissions[Manifest.permission.SEND_SMS] == true) {
-            startSmsService()
-        } else {
-            Toast.makeText(this, "SMS izni gerekli", Toast.LENGTH_SHORT).show()
-        }
-    }
+    private val REQ_CODE = 100
+    private val required = mutableListOf(
+        Manifest.permission.RECEIVE_SMS,
+        Manifest.permission.READ_SMS,
+        Manifest.permission.SEND_SMS
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val btn = Button(this).apply {
-            text = "SMS Servisini Başlat"
-            setOnClickListener { checkAndStart() }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 48, 48, 48)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
-        setContentView(btn)
+
+        layout.addView(TextView(this).apply {
+            text = "SMS Servisi Kontrol"
+            textSize = 22f
+        })
+
+        layout.addView(Button(this).apply {
+            text = "Servisi Başlat"
+            setOnClickListener { startSmsService() }
+        })
+
+        layout.addView(Button(this).apply {
+            text = "Servisi Durdur"
+            setOnClickListener { stopSmsService() }
+        })
+
+        setContentView(layout)
+        requestMissingPermissions()
     }
 
-    private fun checkAndStart() {
-        val perms = mutableListOf(Manifest.permission.SEND_SMS)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+    private fun requestMissingPermissions() {
+        val toRequest = mutableListOf<String>()
+        for (p in required) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+                toRequest.add(p)
+            }
         }
-
-        val missing = perms.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-
-        if (missing.isEmpty()) {
-            startSmsService()
-        } else {
-            permissionLauncher.launch(missing.toTypedArray())
+        if (toRequest.isNotEmpty()) {
+            requestPermissions(toRequest.toTypedArray(), REQ_CODE)
         }
     }
 
     private fun startSmsService() {
-        val serviceIntent = Intent(this, SmsForegroundService::class.java)
-        ContextCompat.startForegroundService(this, serviceIntent)
-        Toast.makeText(this, "Servis arka planda başlatıldı", Toast.LENGTH_SHORT).show()
+        val i = Intent(this, SmsForegroundService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i)
+        else startService(i)
+    }
+
+    private fun stopSmsService() {
+        stopService(Intent(this, SmsForegroundService::class.java))
     }
 }
