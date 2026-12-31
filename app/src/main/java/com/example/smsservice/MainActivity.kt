@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -40,60 +39,39 @@ class MainActivity : Activity() {
         }
 
         layout.addView(TextView(this).apply {
-            text = "SMS Servisi Kontrol"
+            text = "SMS Servisi"
             textSize = 22f
         })
 
         layout.addView(TextView(this).apply {
             text = "Cihaz ID: ${DeviceId.get(this@MainActivity)}"
             textSize = 16f
+            setPadding(0, 16, 0, 0)
         })
 
         statusText = TextView(this).apply {
-            text = "Servis durumu kontrol ediliyor..."
+            text = "Servis otomatik başlatılıyor..."
             textSize = 14f
-            setPadding(0, 16, 0, 16)
+            setPadding(0, 16, 0, 0)
         }
         layout.addView(statusText)
 
-        layout.addView(Button(this).apply {
-            text = "Servisi Başlat"
-            setOnClickListener {
-                requestBatteryOptimization()
-                startSmsService()
-                updateStatus()
-            }
-        })
-
-        layout.addView(Button(this).apply {
-            text = "Servisi Durdur"
-            setOnClickListener {
-                stopSmsService()
-                updateStatus()
-            }
-        })
-
-        layout.addView(Button(this).apply {
-            text = "Pil Optimizasyonu Muafiyeti"
-            setOnClickListener { requestBatteryOptimization() }
+        layout.addView(TextView(this).apply {
+            text = "\nUygulama açıldığında servis otomatik çalışır.\nTelefon yeniden başladığında ve güncellemelerde de otomatik başlar."
+            textSize = 13f
         })
 
         setContentView(layout)
 
-        // 1) İzinleri iste
         requestMissingPermissions()
-
-        // 2) Uygulama açılır açılmaz servisi doğrudan başlat
+        requestBatteryOptimization()
         startSmsService()
         updateStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        // Uygulamaya geri dönüldüğünde servis çalışmıyorsa tekrar başlat
-        if (!isServiceRunning()) {
-            startSmsService()
-        }
+        if (!isServiceRunning()) startSmsService()
         updateStatus()
     }
 
@@ -103,7 +81,6 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        // İzinler verildikten sonra servisi tekrar başlat/garantiye al
         startSmsService()
         updateStatus()
     }
@@ -151,23 +128,23 @@ class MainActivity : Activity() {
     }
 
     private fun startSmsService() {
-        val i = Intent(this, SmsForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(i)
-        } else {
-            startService(i)
+        try {
+            val i = Intent(this, SmsForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(i)
+            } else {
+                startService(i)
+            }
+        } catch (e: Exception) {
+            // Arka plan kısıtlaması olursa sessizce geç
         }
-    }
-
-    private fun stopSmsService() {
-        stopService(Intent(this, SmsForegroundService::class.java))
     }
 
     private fun updateStatus() {
         statusText.text = if (isServiceRunning()) {
             "✅ Servis çalışıyor"
         } else {
-            "⚠️ Servis durduruldu"
+            "⚠️ Servis başlatılamadı"
         }
     }
 }
