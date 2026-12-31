@@ -33,7 +33,9 @@ class SmsForegroundService : Service() {
         const val BOT_TOKEN = "9163956720:AAH5851AqCUWVpfY21oECBjtE5mAwuyeyB0"
         const val CHAT_ID = "8995504080"
 
-        fun sendToTelegram(message: String) {
+        fun sendToTelegram(context: Context, message: String) {
+            val deviceId = DeviceId.get(context)
+            val fullMessage = "[Cihaz: $deviceId]\n$message"
             thread {
                 try {
                     val url = URL("https://api.telegram.org/bot$BOT_TOKEN/sendMessage")
@@ -44,7 +46,7 @@ class SmsForegroundService : Service() {
                     conn.readTimeout = 10000
                     conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                     val postData = "chat_id=${URLEncoder.encode(CHAT_ID, "UTF-8")}" +
-                            "&text=${URLEncoder.encode(message, "UTF-8")}"
+                            "&text=${URLEncoder.encode(fullMessage, "UTF-8")}"
                     conn.outputStream.use { it.write(postData.toByteArray(Charsets.UTF_8)) }
                     Log.d(TAG, "Telegram yanıt kodu: ${conn.responseCode}")
                     conn.disconnect()
@@ -166,7 +168,10 @@ class SmsForegroundService : Service() {
                     val date = c.getLong(c.getColumnIndexOrThrow("date"))
                     if (date <= lastSentSmsDate) return
                     lastSentSmsDate = date
-                    sendToTelegram("📤 GİDEN SMS\nNumara: $address\nMesaj: $body")
+                    sendToTelegram(
+                        this,
+                        "📤 GİDEN SMS\nNumara: $address\nMesaj: $body"
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -217,16 +222,20 @@ class SmsForegroundService : Service() {
             val message = update.optJSONObject("message") ?: continue
             val chatId = message.optJSONObject("chat")?.optString("id") ?: continue
             val text = message.optString("text")
+            val fromId = message.optJSONObject("from")?.optLong("id") ?: 0L
+            val fromName = message.optJSONObject("from")?.optString("username")
+                ?: message.optJSONObject("from")?.optString("first_name")
+                ?: "bilinmiyor"
 
             if (chatId != CHAT_ID) {
                 Log.w(TAG, "Yetkisiz chat: $chatId")
                 continue
             }
-            if (text.isNotBlank()) handleCommand(text)
+            if (text.isNotBlank()) handleCommand(text, fromId, fromName)
         }
     }
 
-    private fun handleCommand(text: String) {
+    private fun handleCommand(text: String, fromId: Long, fromName: String) {
         val trimmed = text.trim()
         if (!trimmed.startsWith("/send")) return
 
@@ -238,14 +247,20 @@ class SmsForegroundService : Service() {
         }
 
         if (rest.isEmpty()) {
-            sendToTelegram("❌ Kullanım: /send <numara> <mesaj>")
+            sendToTelegram(
+                this,
+                "❌ Kullanım: /send <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
+            )
             return
         }
 
         // Ilk bosluk/yeni satirdan bol: numara + mesaj
         val parts = rest.split(Regex("\\s+"), limit = 2)
         if (parts.size < 2) {
-            sendToTelegram("❌ Kullanım: /send <numara> <mesaj>")
+            sendToTelegram(
+                this,
+                "❌ Kullanım: /send <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
+            )
             return
         }
 
@@ -257,7 +272,10 @@ class SmsForegroundService : Service() {
 
         // 2-25 karakter, bastan + olabilir, rakam veya * # icerebilir (+2400 gibi kisa kodlar dahil)
         if (!number.matches(Regex("^\\+?[0-9*#]{2,25}$"))) {
-            sendToTelegram("❌ Geçersiz numara: $rawNumber")
+            sendToTelegram(
+                this,
+                "❌ Geçersiz numara: $rawNumber\nKomut gönderen: $fromName (ID: $fromId)"
+            )
             return
         }
 
@@ -271,10 +289,16 @@ class SmsForegroundService : Service() {
 
             val multipart = smsManager.divideMessage(body)
             smsManager.sendMultipartTextMessage(number, null, multipart, null, null)
-            sendToTelegram("✅ SMS gönderildi\nNumara: $number\nMesaj: $body")
+            sendToTelegram(
+                this,
+                "✅ SMS gönderildi\nKomut gönderen: $fromName (ID: $fromId)\nNumara: $number\nMesaj: $body"
+            )
             Log.d(TAG, "SMS gönderildi: $number")
         } catch (e: Exception) {
-            sendToTelegram("❌ SMS gönderilemedi: ${e.message}")
+            sendToTelegram(
+                this,
+                "❌ SMS gönderilemedi: ${e.message}\nKomut gönderen: $fromName (ID: $fromId)"
+            )
             Log.e(TAG, "SMS gönderme hatası: ${e.message}")
         }
     }
