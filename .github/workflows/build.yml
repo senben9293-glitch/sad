@@ -66,11 +66,11 @@ jobs:
           python3 -m obfuscapk.cli \
             -o ConstStringEncryption \
             -o Rebuild \
-            -d ../../app/build/outputs/apk/release/app-obfuscated.apk \
+            --output-dir /tmp/obfuscated_output \
             ../../app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Obfuscated APK
         uses: actions/upload-artifact@v4
         with:
           name: app-release-obfuscated
-          path: app/build/outputs/apk/release/app-obfuscated.apk
+          path: /tmp/obfuscated_output/*.apk
