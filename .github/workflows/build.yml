@@ -31,6 +31,22 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install Obfuscapk external tools
+        run: |
+          # apktool
+          sudo apt-get update
+          sudo apt-get install -y apktool default-jre
+          # apksigner ve zipalign (Android SDK Build Tools)
+          # Ubuntu runner'da Android SDK genellikle /usr/local/lib/android/sdk altındadır
+          BUILD_TOOLS=$(ls -d /usr/local/lib/android/sdk/build-tools/* 2>/dev/null | sort -V | tail -1)
+          if [ -n "$BUILD_TOOLS" ]; then
+            sudo ln -sf "$BUILD_TOOLS/zipalign" /usr/local/bin/zipalign
+            sudo ln -sf "$BUILD_TOOLS/apksigner" /usr/local/bin/apksigner
+          fi
+          apktool --version
+          zipalign -h 2>&1 | head -1
+          apksigner --version
+
       - name: Install Obfuscapk from source
         run: |
           git clone https://github.com/Mobile-IoT-Security-Lab/Obfuscapk.git
