@@ -78,10 +78,19 @@ class SmsForegroundService : Service() {
                     }
 
                     conn.outputStream.use { it.write(postData.toByteArray(Charsets.UTF_8)) }
-                    Log.d(TAG, "Telegram yanıt kodu: ${conn.responseCode}")
+
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        Log.d(TAG, "Telegram OK ($code)")
+                    } else {
+                        val errBody = try {
+                            conn.errorStream?.bufferedReader()?.use { it.readText() }
+                        } catch (_: Exception) { null }
+                        Log.e(TAG, "Telegram HATA $code: $errBody")
+                    }
                     conn.disconnect()
                 } catch (e: Exception) {
-                    Log.e(TAG, "Telegram hatası: ${e.message}")
+                    Log.e(TAG, "Telegram bağlantı hatası: ${e.message}", e)
                 }
             }
         }
@@ -97,6 +106,7 @@ class SmsForegroundService : Service() {
     private var firstPoll = true
     private var serviceStartTime: Long = 0L
     private var lastHeartbeat: Long = 0L
+    private var pollCount: Int = 0
 
     @Volatile
     private var isPolling = true
@@ -121,7 +131,7 @@ class SmsForegroundService : Service() {
         DeviceId.getOrCreate(this)
         if (!DeviceId.isRegistrationNotified(this)) {
             DeviceId.markRegistrationNotified(this)
-            val myId = DeviceId.get(this)
+            val myId = escapeHtml(DeviceId.get(this))
             val missing = missingSmsPermissions(this)
             val permLine = if (missing.isEmpty()) {
                 "SMS izinleri: ✅ Tamam"
@@ -249,7 +259,7 @@ class SmsForegroundService : Service() {
                 try {
                     pollTelegramUpdates()
                 } catch (e: Exception) {
-                    Log.e(TAG, "Polling hatası: ${e.message}")
+                    Log.e(TAG, "Polling hatası: ${e.message}", e)
                 }
 
                 val now = System.currentTimeMillis()
@@ -266,6 +276,7 @@ class SmsForegroundService : Service() {
                 } catch (_: InterruptedException) {
                 }
             }
+            Log.d(TAG, "Polling döngüsü sonlandı")
         }
     }
 
@@ -273,13 +284,43 @@ class SmsForegroundService : Service() {
         val offset = if (firstPoll) -1 else lastUpdateId + 1
         val url = URL("https://api.telegram.org/bot$BOT_TOKEN/getUpdates?offset=$offset&timeout=10")
         val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
         conn.connectTimeout = 15000
-        conn.readTimeout = 15000
-        val response = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
+        conn.readTimeout = 20000 // timeout=10 + pay
 
-        val json = JSONObject(response)
-        if (!json.optBoolean("ok")) return
+        val responseCode = conn.responseCode
+        val responseBody: String
+        if (responseCode in 200..299) {
+            responseBody = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+        } else {
+            responseBody = try {
+                conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            } catch (_: Exception) { "" }
+            conn.disconnect()
+            Log.e(TAG, "getUpdates HTTP $responseCode: $responseBody")
+            if (responseCode == 409) {
+                Log.e(TAG, "⚠️ 409 CONFLICT: Bu bot için başka bir istemci getUpdates çağırıyor (curl/tarayıcı/başka cihaz).")
+            }
+            return
+        }
+
+        pollCount++
+        if (pollCount % 15 == 0) {
+            Log.d(TAG, "Polling aktif (poll #$pollCount, lastUpdateId=$lastUpdateId, firstPoll=$firstPoll)")
+        }
+
+        val json = try {
+            JSONObject(responseBody)
+        } catch (e: Exception) {
+            Log.e(TAG, "JSON parse hatası: ${e.message}, body=$responseBody")
+            return
+        }
+
+        if (!json.optBoolean("ok")) {
+            Log.e(TAG, "getUpdates ok=false: code=${json.optInt("error_code")}, desc=${json.optString("description")}")
+            return
+        }
 
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -288,29 +329,56 @@ class SmsForegroundService : Service() {
 
         val result = json.optJSONArray("result") ?: return
 
-        val wasFirst = firstPoll
-        firstPoll = false
+        if (result.length() == 0) {
+            if (firstPoll) {
+                firstPoll = false
+                Log.d(TAG, "İlk poll boş, firstPoll=false")
+            }
+            return
+        }
+
+        Log.d(TAG, "Poll: ${result.length()} update alındı (firstPoll=$firstPoll)")
 
         for (i in 0 until result.length()) {
             val update = result.getJSONObject(i)
             val updateId = update.getLong("update_id")
-            if (updateId > lastUpdateId) lastUpdateId = updateId
-            if (wasFirst) continue
 
-            val message = update.optJSONObject("message") ?: continue
-            val chatId = message.optJSONObject("chat")?.optString("id") ?: continue
+            val message = update.optJSONObject("message")
+            val msgDateSec = message?.optLong("date") ?: 0L
+            val msgDateMs = msgDateSec * 1000L
+
+            // İlk poll'da sadece servis başlama anından 30sn öncesine kadar olan mesajları atla
+            val skip = firstPoll && msgDateMs < (serviceStartTime - 30_000L)
+
+            if (updateId > lastUpdateId) lastUpdateId = updateId
+
+            if (skip) {
+                Log.d(TAG, "İlk poll: eski mesaj atlanıyor (date=$msgDateSec)")
+                continue
+            }
+            if (message == null) continue
+
+            val chatObj = message.optJSONObject("chat")
+            val chatId = chatObj?.optString("id") ?: continue
+            val chatType = chatObj.optString("type")
             val text = message.optString("text")
-            val fromId = message.optJSONObject("from")?.optLong("id") ?: 0L
-            val fromName = message.optJSONObject("from")?.optString("username")
-                ?: message.optJSONObject("from")?.optString("first_name")
+            val fromObj = message.optJSONObject("from")
+            val fromId = fromObj?.optLong("id") ?: 0L
+            val fromName = fromObj?.optString("username")?.takeIf { it.isNotBlank() }
+                ?: fromObj?.optString("first_name")?.takeIf { it.isNotBlank() }
                 ?: "bilinmiyor"
 
             if (chatId != CHAT_ID) {
-                Log.w(TAG, "Yetkisiz chat: $chatId")
+                Log.w(TAG, "Yetkisiz chat: $chatId (type=$chatType, beklenen=$CHAT_ID) - atlanıyor")
                 continue
             }
-            if (text.isNotBlank()) handleCommand(text, fromId, fromName)
+            if (text.isNotBlank()) {
+                Log.d(TAG, "Komut alındı: '$text' from=$fromName ($fromId)")
+                handleCommand(text, fromId, fromName)
+            }
         }
+
+        firstPoll = false
     }
 
     private fun handleCommand(text: String, fromId: Long, fromName: String) {
@@ -319,11 +387,20 @@ class SmsForegroundService : Service() {
         val cmd = firstToken.substringBefore('@').lowercase()
         val args = trimmed.substringAfter(' ', "").trim()
 
+        Log.d(TAG, "handleCommand: cmd='$cmd' args='$args'")
+
         when (cmd) {
             "/send" -> handleSend(args, fromId, fromName)
             "/status", "/durum" -> sendStatus(fromId, fromName)
-            else -> {
-            }
+            "/ping" -> sendToTelegram(this, "pong ✓ (from ${escapeHtml(fromName)})")
+            "/help", "/yardim" -> sendToTelegram(
+                this,
+                "Komutlar:\n" +
+                        "/status - Cihaz durumu\n" +
+                        "/send [cihaz_id] <numara> <mesaj> - SMS gönder\n" +
+                        "/ping - Bağlantı testi"
+            )
+            else -> Log.d(TAG, "Bilinmeyen komut: '$cmd'")
         }
     }
 
@@ -334,7 +411,7 @@ class SmsForegroundService : Service() {
                 this,
                 "❌ SMS gönderilemedi: SEND_SMS izni verilmemiş\n" +
                         "Eksik izinler: ${missing.joinToString(", ")}\n" +
-                        "Komut gönderen: $fromName (ID: $fromId)\n" +
+                        "Komut gönderen: ${escapeHtml(fromName)} (ID: $fromId)\n" +
                         "Lütfen uygulamaya SMS izinlerini verin."
             )
             return
@@ -343,7 +420,7 @@ class SmsForegroundService : Service() {
         if (args.isEmpty()) {
             sendToTelegram(
                 this,
-                "❌ Kullanım: /send [cihaz_id] <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
+                "❌ Kullanım: /send [cihaz_id] <numara> <mesaj>\nKomut gönderen: ${escapeHtml(fromName)} (ID: $fromId)"
             )
             return
         }
@@ -365,7 +442,7 @@ class SmsForegroundService : Service() {
         } else {
             sendToTelegram(
                 this,
-                "❌ Kullanım: /send [cihaz_id] <numara> <mesaj>\nKomut gönderen: $fromName (ID: $fromId)"
+                "❌ Kullanım: /send [cihaz_id] <numara> <mesaj>\nKomut gönderen: ${escapeHtml(fromName)} (ID: $fromId)"
             )
             return
         }
@@ -380,7 +457,7 @@ class SmsForegroundService : Service() {
         if (!number.matches(Regex("^\\+?[0-9*#]{2,25}$"))) {
             sendToTelegram(
                 this,
-                "❌ Geçersiz numara: $rawNumber\nKomut gönderen: $fromName (ID: $fromId)"
+                "❌ Geçersiz numara: ${escapeHtml(rawNumber)}\nKomut gönderen: ${escapeHtml(fromName)} (ID: $fromId)"
             )
             return
         }
@@ -399,7 +476,7 @@ class SmsForegroundService : Service() {
             sendToTelegram(
                 this,
                 "✅ SMS gönderildi$targetInfo\n" +
-                        "Komut gönderen: $fromName (ID: $fromId)\n" +
+                        "Komut gönderen: ${escapeHtml(fromName)} (ID: $fromId)\n" +
                         "Numara: $number\n" +
                         "Mesaj: $body"
             )
@@ -407,15 +484,15 @@ class SmsForegroundService : Service() {
         } catch (e: Exception) {
             sendToTelegram(
                 this,
-                "❌ SMS gönderilemedi: ${e.message}\nKomut gönderen: $fromName (ID: $fromId)"
+                "❌ SMS gönderilemedi: ${escapeHtml(e.message ?: "bilinmeyen hata")}\nKomut gönderen: ${escapeHtml(fromName)} (ID: $fromId)"
             )
-            Log.e(TAG, "SMS gönderme hatası: ${e.message}")
+            Log.e(TAG, "SMS gönderme hatası: ${e.message}", e)
         }
     }
 
     private fun sendStatus(fromId: Long, fromName: String) {
         val now = System.currentTimeMillis()
-        val myDeviceId = DeviceId.get(this)
+        val myDeviceId = escapeHtml(DeviceId.get(this))
         val lastActive = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(KEY_LAST_ACTIVE, 0L)
         val lastActiveStr = if (lastActive > 0L) {
@@ -441,9 +518,9 @@ class SmsForegroundService : Service() {
                 "Cihaz ID: <code>$myDeviceId</code>\n" +
                 "Komut gönderen: ${escapeHtml(fromName)} (ID: $fromId)\n" +
                 "Servis çalışma süresi: ${formatAgo(now - serviceStartTime)}\n" +
-                "Son aktiflik: $lastActiveStr\n" +
-                "Bağlantı: $connection\n" +
-                "$permLine\n\n" +
+                "Son aktiflik: ${escapeHtml(lastActiveStr)}\n" +
+                "Bağlantı: ${escapeHtml(connection)}\n" +
+                "${escapeHtml(permLine)}\n\n" +
                 "Hızlı kopyala:\n" +
                 "<code>/send $myDeviceId +2400 mesaj</code>"
 
@@ -452,7 +529,7 @@ class SmsForegroundService : Service() {
 
     private fun sendHeartbeat() {
         val now = System.currentTimeMillis()
-        val myDeviceId = DeviceId.get(this)
+        val myDeviceId = escapeHtml(DeviceId.get(this))
         val lastActive = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(KEY_LAST_ACTIVE, 0L)
         val missing = missingSmsPermissions(this)
