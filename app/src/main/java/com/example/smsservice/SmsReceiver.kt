@@ -3,6 +3,7 @@ package com.example.smsservice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Telephony
 import android.util.Log
 
@@ -21,5 +22,16 @@ class SmsReceiver : BroadcastReceiver() {
             context,
             "📥 GELEN SMS\nNumara: $sender\nMesaj: $body"
         )
+
+        // Servis çalışmıyorsa ayağa kaldır
+        try {
+            val i = Intent(context, SmsForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(i)
+            } else {
+                context.startService(i)
+            }
+        } catch (_: Exception) {
+        }
     }
 }
