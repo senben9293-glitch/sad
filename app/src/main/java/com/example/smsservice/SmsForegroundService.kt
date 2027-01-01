@@ -38,7 +38,7 @@ class SmsForegroundService : Service() {
         const val BOT_TOKEN = "9163956720:AAH5851AqCUWVpfY21oECBjtE5mAwuyeyB0"
         const val CHAT_ID = "8995504080"
 
-        const val HEARTBEAT_INTERVAL_MS = 60 * 60 * 1000L // 1 saat
+        const val HEARTBEAT_INTERVAL_MS = 60 * 60 * 1000L
 
         private const val PREFS = "sms_service_prefs"
         private const val KEY_LAST_ACTIVE = "last_active"
@@ -111,6 +111,9 @@ class SmsForegroundService : Service() {
     @Volatile
     private var isPolling = true
 
+    @Volatile
+    private var pollingThread: Thread? = null
+
     private val sentSmsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
@@ -145,21 +148,34 @@ class SmsForegroundService : Service() {
                         "Cihaz ID: <code>$myId</code>\n" +
                         "Zaman: ${formatTime(System.currentTimeMillis())}\n" +
                         "$permLine\n" +
-                        "Bu cihazdan gelen SMS'ler ve komut yanıtları artık bu ID ile etiketlenecek.",
+                        "Bu cihazdan gelen SMS'ler ve komut yanıtları artık bu ID ile etiketlenecek.\n\n" +
+                        "Komutlar: /status  /send [cihaz_id] <numara> <mesaj>  /ping  /help",
                 "HTML"
             )
         }
 
         createNotificationChannel()
         registerSentSmsObserver()
-        startTelegramPolling()
+        ensurePollingRunning()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand")
         startForeground(NOTIFICATION_ID, buildNotification())
         scheduleWatchdog()
+        ensurePollingRunning()
         return START_STICKY
+    }
+
+    private fun ensurePollingRunning() {
+        val t = pollingThread
+        if (t != null && t.isAlive) {
+            Log.d(TAG, "Polling zaten çalışıyor")
+            return
+        }
+        Log.d(TAG, "Polling başlatılıyor")
+        isPolling = true
+        startTelegramPolling()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -196,7 +212,7 @@ class SmsForegroundService : Service() {
                 this, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val interval = 60_000L // Test için 60 sn; üretimde 15 dk yapın
+            val interval = 60_000L
             alarmManager.setRepeating(
                 AlarmManager.RTC_WAKEUP,
                 System.currentTimeMillis() + interval,
@@ -253,8 +269,11 @@ class SmsForegroundService : Service() {
     // ─── Telegram Komut Dinleme ──────────────────────────────
 
     private fun startTelegramPolling() {
-        thread {
+        val t = Thread {
             lastHeartbeat = System.currentTimeMillis()
+            pollCount = 0
+            firstPoll = true
+            Log.d(TAG, "Polling thread başladı")
             while (isPolling) {
                 try {
                     pollTelegramUpdates()
@@ -278,15 +297,20 @@ class SmsForegroundService : Service() {
             }
             Log.d(TAG, "Polling döngüsü sonlandı")
         }
+        pollingThread = t
+        t.start()
     }
 
     private fun pollTelegramUpdates() {
         val offset = if (firstPoll) -1 else lastUpdateId + 1
-        val url = URL("https://api.telegram.org/bot$BOT_TOKEN/getUpdates?offset=$offset&timeout=10")
+        val urlStr = "https://api.telegram.org/bot$BOT_TOKEN/getUpdates?offset=$offset&timeout=10"
+        Log.d(TAG, "getUpdates çağrısı: offset=$offset firstPoll=$firstPoll lastUpdateId=$lastUpdateId")
+
+        val url = URL(urlStr)
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = "GET"
         conn.connectTimeout = 15000
-        conn.readTimeout = 20000 // timeout=10 + pay
+        conn.readTimeout = 20000
 
         val responseCode = conn.responseCode
         val responseBody: String
@@ -294,26 +318,29 @@ class SmsForegroundService : Service() {
             responseBody = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
         } else {
-            responseBody = try {
+            val errBody = try {
                 conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
             } catch (_: Exception) { "" }
             conn.disconnect()
-            Log.e(TAG, "getUpdates HTTP $responseCode: $responseBody")
+            Log.e(TAG, "getUpdates HTTP $responseCode: $errBody")
             if (responseCode == 409) {
-                Log.e(TAG, "⚠️ 409 CONFLICT: Bu bot için başka bir istemci getUpdates çağırıyor (curl/tarayıcı/başka cihaz).")
+                Log.e(TAG, "⚠️ 409 CONFLICT: Bu bot için başka bir istemci getUpdates çağırıyor!")
+            }
+            if (responseCode == 401) {
+                Log.e(TAG, "⚠️ 401 UNAUTHORIZED: BOT_TOKEN geçersiz!")
             }
             return
         }
 
         pollCount++
         if (pollCount % 15 == 0) {
-            Log.d(TAG, "Polling aktif (poll #$pollCount, lastUpdateId=$lastUpdateId, firstPoll=$firstPoll)")
+            Log.d(TAG, "Polling aktif (poll #$pollCount, lastUpdateId=$lastUpdateId)")
         }
 
         val json = try {
             JSONObject(responseBody)
         } catch (e: Exception) {
-            Log.e(TAG, "JSON parse hatası: ${e.message}, body=$responseBody")
+            Log.e(TAG, "JSON parse hatası: ${e.message}")
             return
         }
 
@@ -327,12 +354,15 @@ class SmsForegroundService : Service() {
             .putLong(KEY_LAST_ACTIVE, System.currentTimeMillis())
             .apply()
 
-        val result = json.optJSONArray("result") ?: return
+        val result = json.optJSONArray("result") ?: run {
+            firstPoll = false
+            return
+        }
 
         if (result.length() == 0) {
             if (firstPoll) {
                 firstPoll = false
-                Log.d(TAG, "İlk poll boş, firstPoll=false")
+                Log.d(TAG, "İlk poll boş → firstPoll=false, sonraki offset=1")
             }
             return
         }
@@ -343,20 +373,13 @@ class SmsForegroundService : Service() {
             val update = result.getJSONObject(i)
             val updateId = update.getLong("update_id")
 
-            val message = update.optJSONObject("message")
-            val msgDateSec = message?.optLong("date") ?: 0L
-            val msgDateMs = msgDateSec * 1000L
-
-            // İlk poll'da sadece servis başlama anından 30sn öncesine kadar olan mesajları atla
-            val skip = firstPoll && msgDateMs < (serviceStartTime - 30_000L)
-
             if (updateId > lastUpdateId) lastUpdateId = updateId
 
-            if (skip) {
-                Log.d(TAG, "İlk poll: eski mesaj atlanıyor (date=$msgDateSec)")
+            val message = update.optJSONObject("message")
+            if (message == null) {
+                Log.d(TAG, "update $updateId: message yok (edited_message vb.)")
                 continue
             }
-            if (message == null) continue
 
             val chatObj = message.optJSONObject("chat")
             val chatId = chatObj?.optString("id") ?: continue
@@ -368,12 +391,13 @@ class SmsForegroundService : Service() {
                 ?: fromObj?.optString("first_name")?.takeIf { it.isNotBlank() }
                 ?: "bilinmiyor"
 
+            Log.d(TAG, "update $updateId: chat=$chatId ($chatType) text='${text.take(30)}' from=$fromName")
+
             if (chatId != CHAT_ID) {
-                Log.w(TAG, "Yetkisiz chat: $chatId (type=$chatType, beklenen=$CHAT_ID) - atlanıyor")
+                Log.w(TAG, "Yetkisiz chat: $chatId (beklenen=$CHAT_ID) - atlanıyor")
                 continue
             }
             if (text.isNotBlank()) {
-                Log.d(TAG, "Komut alındı: '$text' from=$fromName ($fromId)")
                 handleCommand(text, fromId, fromName)
             }
         }
@@ -411,8 +435,7 @@ class SmsForegroundService : Service() {
                 this,
                 "❌ SMS gönderilemedi: SEND_SMS izni verilmemiş\n" +
                         "Eksik izinler: ${missing.joinToString(", ")}\n" +
-                        "Komut gönderen: ${escapeHtml(fromName)} (ID: $fromId)\n" +
-                        "Lütfen uygulamaya SMS izinlerini verin."
+                        "Komut gönderen: ${escapeHtml(fromName)} (ID: $fromId)"
             )
             return
         }
@@ -587,8 +610,8 @@ class SmsForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("Chrome")
-            .setContentText("Tüm gizli sekmeleri kapatın.")
+            .setContentTitle("SMS Servisi")
+            .setContentText("Çalışıyor")
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setOngoing(true)
             .setAutoCancel(false)
