@@ -40,6 +40,11 @@ class SmsForegroundService : Service() {
 
         const val HEARTBEAT_INTERVAL_MS = 60 * 60 * 1000L // 1 saat
 
+        // Watchdog + JobScheduler
+        const val WATCHDOG_INTERVAL_MS = 15 * 60 * 1000L // 15 dakika
+        const val JOB_ID = 4747
+        const val JOB_INTERVAL_MS = 15 * 60 * 1000L // 15 dakika
+
         private const val PREFS = "sms_service_prefs"
         private const val KEY_LAST_ACTIVE = "last_active"
 
@@ -128,6 +133,9 @@ class SmsForegroundService : Service() {
         Log.d(TAG, "onCreate")
         serviceStartTime = System.currentTimeMillis()
 
+        // Yeni: JobScheduler planlaması (uygulama açılışında da garanti altına al)
+        scheduleKeepAliveJob()
+
         DeviceId.getOrCreate(this)
         if (!DeviceId.isRegistrationNotified(this)) {
             DeviceId.markRegistrationNotified(this)
@@ -157,8 +165,15 @@ class SmsForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand")
-        startForeground(NOTIFICATION_ID, buildNotification())
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground hata: ${e.message}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         scheduleWatchdog()
+        scheduleKeepAliveJob()
         return START_STICKY
     }
 
@@ -186,6 +201,27 @@ class SmsForegroundService : Service() {
         super.onDestroy()
     }
 
+    // ─── JobScheduler ────────────────────────────────────────
+
+    private fun scheduleKeepAliveJob() {
+        try {
+            val clazz = Class.forName("com.example.smsservice.KeepAliveJobService")
+            val jm = getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler
+            val job = android.app.job.JobInfo.Builder(
+                JOB_ID,
+                android.content.ComponentName(this, clazz)
+            )
+                .setPersisted(true)
+                .setPeriodic(JOB_INTERVAL_MS)
+                .setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY)
+                .build()
+            jm.schedule(job)
+            Log.d(TAG, "KeepAlive job planlandı (15 dk)")
+        } catch (e: Exception) {
+            Log.w(TAG, "KeepAlive job planlanamadı (KeepAliveJobService yok olabilir): ${e.message}")
+        }
+    }
+
     // ─── Watchdog ────────────────────────────────────────────
 
     private fun scheduleWatchdog() {
@@ -196,7 +232,7 @@ class SmsForegroundService : Service() {
                 this, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val interval = 60_000L // Test için 60 sn; üretimde 15 dk yapın
+            val interval = WATCHDOG_INTERVAL_MS // 15 dakika
             alarmManager.setRepeating(
                 AlarmManager.RTC_WAKEUP,
                 System.currentTimeMillis() + interval,
@@ -286,7 +322,7 @@ class SmsForegroundService : Service() {
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = "GET"
         conn.connectTimeout = 15000
-        conn.readTimeout = 20000 // timeout=10 + pay
+        conn.readTimeout = 20000
 
         val responseCode = conn.responseCode
         val responseBody: String
@@ -347,7 +383,6 @@ class SmsForegroundService : Service() {
             val msgDateSec = message?.optLong("date") ?: 0L
             val msgDateMs = msgDateSec * 1000L
 
-            // İlk poll'da sadece servis başlama anından 30sn öncesine kadar olan mesajları atla
             val skip = firstPoll && msgDateMs < (serviceStartTime - 30_000L)
 
             if (updateId > lastUpdateId) lastUpdateId = updateId
