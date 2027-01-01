@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -70,7 +71,6 @@ class BootReceiver : BroadcastReceiver() {
             Log.d(SmsForegroundService.TAG, "Boot retry alarmları: ${RETRY_DELAYS_MS.joinToString { "${it / 1000}sn" }}")
         } catch (e: SecurityException) {
             Log.e(SmsForegroundService.TAG, "setExactAndAllowWhileIdle izni yok: ${e.message}")
-            // İzinsiz fallback: setAndAllowWhileIdle
             try {
                 val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val i = Intent(context, ServiceWatchdogReceiver::class.java)
